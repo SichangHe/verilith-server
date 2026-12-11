@@ -215,6 +215,29 @@ pub proof fn lemma_request_spans(b: Seq<u8>, max: nat)
     lemma_headers_spans(b, h2, max);
 }
 
+/// The request line's method and target lie in the head.
+pub proof fn lemma_line_spans(b: Seq<u8>, max: nat)
+    requires
+        parse_request(b, max) is Done,
+    ensures
+        parse_request(b, max) matches Parsed::Done(q, e) && 0 <= q.method.start <= q.method.end <= e && 0 <= q.target.start <= q.target.end <= e
+            && e <= b.len(),
+{
+    let s = match skip_empty_lines(b, 0) {
+        Parsed::Done(_, s) => s,
+        _ => arbitrary(),
+    };
+    verilith_http::unique::lemma_skip_bounds(b, 0);
+    let t = run_then(b, s, Cls::Token, SP)->Done_1;
+    lemma_run_end_ge(b, s, Cls::Token);
+    let v = run_then(b, t, Cls::Target, SP)->Done_1;
+    lemma_run_end_ge(b, t, Cls::Target);
+    let h = parse_version(b, v)->Done_1;
+    let h2 = lit(b, h, crlf())->Done_1;
+    lemma_headers_spans(b, h2, max);
+    lemma_body_take(b, max);
+}
+
 /// `fields_of` reads only the bytes its spans cover.
 proof fn lemma_fields_take(b: Seq<u8>, hs: Seq<SpecHeader>, l: int)
     requires
@@ -1037,6 +1060,47 @@ impl Core {
                 Go::Again
             },
         }
+    }
+
+    /// The ready request's method, target and body, as the handler gets
+    /// them: exactly the spans and body of `first(rest, max)`.
+    pub fn ready_parts(&self) -> (r: (&[u8], &[u8], &[u8]))
+        requires
+            self.inv(),
+            self.phase is Ready,
+        ensures
+            ({
+                let m = first(self.rest(), self.max()).unwrap();
+                &&& r.0@ == span_bytes(self.rest(), m.req.method)
+                &&& r.1@ == span_bytes(self.rest(), m.req.target)
+                &&& r.2@ == m.body
+            }),
+    {
+        let (hd, body) = match self.phase {
+            Phase::Ready { hd, body } => (hd, body),
+            _ => { return (&[], &[], &[]); },
+        };
+        let w = slice_subrange(self.rbuf.as_slice(), self.start, self.end);
+        proof {
+            let b = self.rest();
+            lemma_line_spans(b, self.max());
+            assert(w@ == self.win());
+        }
+        let e = hd.head_len;
+        let r = (
+            slice_subrange(w, hd.method.start, hd.method.end),
+            slice_subrange(w, hd.target.start, hd.target.end),
+            slice_subrange(w, e, e + body),
+        );
+        proof {
+            let b = self.rest();
+            let m = first(b, self.max()).unwrap();
+            assert(r.0@ =~= w@.subrange(0, e as int).subrange(hd.method.start as int, hd.method.end as int));
+            assert(r.1@ =~= w@.subrange(0, e as int).subrange(hd.target.start as int, hd.target.end as int));
+            assert(span_bytes(b, m.req.method) =~= b.subrange(0, e as int).subrange(hd.method.start as int, hd.method.end as int));
+            assert(span_bytes(b, m.req.target) =~= b.subrange(0, e as int).subrange(hd.target.start as int, hd.target.end as int));
+        }
+        r
     }
 
     /// Whether the ready request lets the connection carry another

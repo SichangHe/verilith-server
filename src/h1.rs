@@ -191,17 +191,18 @@ impl Conn {
 
     /// Runs the handler on the ready request; the engine then moves past it.
     fn dispatch<H: Handler + ?Sized>(&mut self, h: &H, ctx: &Ctx) {
-        let Phase::Ready { hd, body } = self.eng.core.phase else { return };
+        let Phase::Ready { hd, body: _ } = self.eng.core.phase else { return };
         let c = &self.eng.core;
         let buf = &c.rbuf[c.start..c.end];
-        let method = &buf[hd.method.start..hd.method.end];
+        // Verified: exactly the parsed request's method, target and body.
+        let (method, target, vbody) = c.ready_parts();
         let request = Request {
             method,
-            target: &buf[hd.target.start..hd.target.end],
+            target,
             minor: hd.minor,
             buf,
             headers: &c.headers,
-            body: &buf[hd.head_len..hd.head_len + body],
+            body: vbody,
             early: self.early,
             peer: self.peer.as_deref(),
         };
